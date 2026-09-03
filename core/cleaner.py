@@ -1,7 +1,6 @@
 """Core cleaning logic for Dustpan."""
 
 import os
-import shutil
 import subprocess
 import tempfile
 import ctypes
@@ -53,6 +52,36 @@ def is_admin() -> bool:
         return False
 
 
+RUNNING_APP_PROCS = {
+    'chrome.exe': 'Chrome',
+    'msedge.exe': 'Edge',
+    'firefox.exe': 'Firefox',
+    'brave.exe': 'Brave',
+    'discord.exe': 'Discord',
+    'spotify.exe': 'Spotify',
+    'ms-teams.exe': 'Teams',
+    'teams.exe': 'Teams',
+    'slack.exe': 'Slack',
+    'steam.exe': 'Steam',
+    'code.exe': 'VSCode',
+}
+
+
+def get_running_apps() -> List[str]:
+    """Names of cache-holding apps currently running (their caches will be partially locked)."""
+    try:
+        result = subprocess.run(
+            ['tasklist', '/FO', 'CSV', '/NH'],
+            capture_output=True, text=True, timeout=10, creationflags=SUBPROCESS_FLAGS
+        )
+        output = result.stdout.lower()
+    except Exception:
+        return []
+
+    found = {label for proc, label in RUNNING_APP_PROCS.items() if f'"{proc}"' in output}
+    return sorted(found)
+
+
 def get_folder_size(path: Path) -> tuple[int, int]:
     """Get total size and file count of a folder."""
     total_size = 0
@@ -93,7 +122,6 @@ def get_recycle_bin_info() -> tuple[int, int, List[Path]]:
         user_sid = None
 
     # Scan $Recycle.Bin on all drives
-    import string
     for letter in string.ascii_uppercase:
         drive = f"{letter}:\\"
         if not os.path.exists(drive):
@@ -146,101 +174,41 @@ class Cleaner:
             if progress_callback:
                 progress_callback(msg, sum(t.size for t in targets))
 
-        # Windows Temp
-        report("Scanning Windows Temp...")
-        targets.append(self._scan_windows_temp())
-        if self.cancelled: return ScanResult(targets)
+        scanners = [
+            ("Scanning Windows Temp...", self._scan_windows_temp),
+            ("Scanning User Temp...", self._scan_user_temp),
+            ("Scanning Chrome cache...", self._scan_chrome_cache),
+            ("Scanning Firefox cache...", self._scan_firefox_cache),
+            ("Scanning Edge cache...", self._scan_edge_cache),
+            ("Scanning Brave cache...", self._scan_brave_cache),
+            ("Scanning thumbnail cache...", self._scan_thumbnail_cache),
+            ("Scanning Windows Update cache...", self._scan_windows_update),
+            ("Scanning Prefetch...", self._scan_prefetch),
+            ("Scanning Recycle Bin...", self._scan_recycle_bin),
+            ("Scanning Windows logs...", self._scan_windows_logs),
+            ("Scanning memory dumps...", self._scan_memory_dumps),
+            ("Scanning error reports...", self._scan_error_reports),
+            ("Scanning delivery optimization...", self._scan_delivery_optimization),
+            ("Scanning font cache...", self._scan_font_cache),
+            ("Scanning Discord cache...", self._scan_discord),
+            ("Scanning Spotify cache...", self._scan_spotify),
+            ("Scanning Teams cache...", self._scan_teams),
+            ("Scanning Slack cache...", self._scan_slack),
+            ("Scanning Steam cache...", self._scan_steam),
+            ("Scanning VSCode cache...", self._scan_vscode),
+            ("Scanning dev package caches...", self._scan_dev_caches),
+            ("Scanning GPU shader cache...", self._scan_gpu_cache),
+        ]
 
-        # User Temp
-        report("Scanning User Temp...")
-        targets.append(self._scan_user_temp())
-        if self.cancelled: return ScanResult(targets)
-
-        # Browser Caches
-        report("Scanning Chrome cache...")
-        targets.append(self._scan_chrome_cache())
-        if self.cancelled: return ScanResult(targets)
-
-        report("Scanning Firefox cache...")
-        targets.append(self._scan_firefox_cache())
-        if self.cancelled: return ScanResult(targets)
-
-        report("Scanning Edge cache...")
-        targets.append(self._scan_edge_cache())
-        if self.cancelled: return ScanResult(targets)
-
-        # Windows caches
-        report("Scanning thumbnail cache...")
-        targets.append(self._scan_thumbnail_cache())
-        if self.cancelled: return ScanResult(targets)
-
-        report("Scanning Windows Update cache...")
-        targets.append(self._scan_windows_update())
-        if self.cancelled: return ScanResult(targets)
-
-        report("Scanning Prefetch...")
-        targets.append(self._scan_prefetch())
-        if self.cancelled: return ScanResult(targets)
-
-        # Recycle Bin
-        report("Scanning Recycle Bin...")
-        targets.append(self._scan_recycle_bin())
-        if self.cancelled: return ScanResult(targets)
-
-        # Windows logs
-        report("Scanning Windows logs...")
-        targets.append(self._scan_windows_logs())
-        if self.cancelled: return ScanResult(targets)
-
-        # Memory dumps
-        report("Scanning memory dumps...")
-        targets.append(self._scan_memory_dumps())
-        if self.cancelled: return ScanResult(targets)
-
-        # Windows Error Reporting
-        report("Scanning error reports...")
-        targets.append(self._scan_error_reports())
-        if self.cancelled: return ScanResult(targets)
-
-        # Delivery Optimization
-        report("Scanning delivery optimization...")
-        targets.append(self._scan_delivery_optimization())
-        if self.cancelled: return ScanResult(targets)
-
-        # Font cache
-        report("Scanning font cache...")
-        targets.append(self._scan_font_cache())
-        if self.cancelled: return ScanResult(targets)
-
-        # Discord
-        report("Scanning Discord cache...")
-        targets.append(self._scan_discord())
-        if self.cancelled: return ScanResult(targets)
-
-        # Spotify
-        report("Scanning Spotify cache...")
-        targets.append(self._scan_spotify())
-        if self.cancelled: return ScanResult(targets)
-
-        # Teams
-        report("Scanning Teams cache...")
-        targets.append(self._scan_teams())
-        if self.cancelled: return ScanResult(targets)
-
-        # Steam
-        report("Scanning Steam cache...")
-        targets.append(self._scan_steam())
-        if self.cancelled: return ScanResult(targets)
-
-        # VSCode
-        report("Scanning VSCode cache...")
-        targets.append(self._scan_vscode())
-        if self.cancelled: return ScanResult(targets)
-
-        # NVIDIA/AMD shader cache
-        report("Scanning GPU shader cache...")
-        targets.append(self._scan_gpu_cache())
-        if self.cancelled: return ScanResult(targets)
+        for msg, scanner in scanners:
+            report(msg)
+            # One broken category must never kill the whole scan
+            try:
+                targets.append(scanner())
+            except Exception:
+                pass
+            if self.cancelled:
+                return ScanResult(targets)
 
         # Calculate totals
         total_size = sum(t.size for t in targets)
@@ -280,27 +248,43 @@ class Cleaner:
 
         return target
 
+    def _chromium_cache_paths(self, user_data: Path) -> List[Path]:
+        """Cache paths across all profiles of a Chromium-based browser."""
+        paths = []
+        if not user_data.exists():
+            return paths
+
+        try:
+            profiles = [p for p in user_data.iterdir()
+                        if p.is_dir() and (p.name == "Default" or p.name.startswith("Profile "))]
+        except (PermissionError, OSError):
+            return paths
+
+        for profile in profiles:
+            for sub in ("Cache", "Code Cache", "GPUCache"):
+                cache = profile / sub
+                if cache.exists():
+                    paths.append(cache)
+
+        shader = user_data / "ShaderCache"
+        if shader.exists():
+            paths.append(shader)
+
+        return paths
+
     def _scan_chrome_cache(self) -> CleanTarget:
         """Scan Chrome browser cache."""
         target = CleanTarget(
             name="Chrome Cache",
-            description="Google Chrome browser cache and cookies",
+            description="Google Chrome browser cache (all profiles)",
             tooltip="Safe. Websites just load fresh instead of from cache. Might need to re-login to some sites."
         )
 
-        chrome_paths = [
-            self.appdata_local / "Google" / "Chrome" / "User Data" / "Default" / "Cache",
-            self.appdata_local / "Google" / "Chrome" / "User Data" / "Default" / "Code Cache",
-            self.appdata_local / "Google" / "Chrome" / "User Data" / "Default" / "GPUCache",
-            self.appdata_local / "Google" / "Chrome" / "User Data" / "ShaderCache",
-        ]
-
-        for path in chrome_paths:
-            if path.exists():
-                target.paths.append(path)
-                size, count = get_folder_size(path)
-                target.size += size
-                target.file_count += count
+        for path in self._chromium_cache_paths(self.appdata_local / "Google" / "Chrome" / "User Data"):
+            target.paths.append(path)
+            size, count = get_folder_size(path)
+            target.size += size
+            target.file_count += count
 
         return target
 
@@ -332,22 +316,31 @@ class Cleaner:
         """Scan Microsoft Edge browser cache."""
         target = CleanTarget(
             name="Edge Cache",
-            description="Microsoft Edge browser cache",
+            description="Microsoft Edge browser cache (all profiles)",
             tooltip="Safe. Websites just load fresh instead of from cache."
         )
 
-        edge_paths = [
-            self.appdata_local / "Microsoft" / "Edge" / "User Data" / "Default" / "Cache",
-            self.appdata_local / "Microsoft" / "Edge" / "User Data" / "Default" / "Code Cache",
-            self.appdata_local / "Microsoft" / "Edge" / "User Data" / "Default" / "GPUCache",
-        ]
+        for path in self._chromium_cache_paths(self.appdata_local / "Microsoft" / "Edge" / "User Data"):
+            target.paths.append(path)
+            size, count = get_folder_size(path)
+            target.size += size
+            target.file_count += count
 
-        for path in edge_paths:
-            if path.exists():
-                target.paths.append(path)
-                size, count = get_folder_size(path)
-                target.size += size
-                target.file_count += count
+        return target
+
+    def _scan_brave_cache(self) -> CleanTarget:
+        """Scan Brave browser cache."""
+        target = CleanTarget(
+            name="Brave Cache",
+            description="Brave browser cache (all profiles)",
+            tooltip="Safe. Websites just load fresh instead of from cache."
+        )
+
+        for path in self._chromium_cache_paths(self.appdata_local / "BraveSoftware" / "Brave-Browser" / "User Data"):
+            target.paths.append(path)
+            size, count = get_folder_size(path)
+            target.size += size
+            target.file_count += count
 
         return target
 
@@ -514,9 +507,13 @@ class Cleaner:
         )
 
         do_path = Path("C:/Windows/ServiceProfiles/NetworkService/AppData/Local/Microsoft/Windows/DeliveryOptimization/Cache")
-        if do_path.exists():
-            target.paths.append(do_path)
-            target.size, target.file_count = get_folder_size(do_path)
+        try:
+            # exists() itself raises PermissionError here when not elevated
+            if do_path.exists():
+                target.paths.append(do_path)
+                target.size, target.file_count = get_folder_size(do_path)
+        except OSError:
+            pass
 
         return target
 
@@ -588,7 +585,15 @@ class Cleaner:
             tooltip="Safe. Teams is an Electron app that caches EVERYTHING. It rebuilds. This is often the biggest win."
         )
 
+        # New Teams (2024+) is a WebView2 app under Packages
+        new_teams = (self.appdata_local / "Packages" / "MSTeams_8wekyb3d8bbwe" /
+                     "LocalCache" / "Microsoft" / "MSTeams" / "EBWebView" / "Default")
+
         teams_paths = [
+            new_teams / "Cache",
+            new_teams / "Code Cache",
+            new_teams / "GPUCache",
+            # Classic Teams (retired, but clean it up if still present)
             self.appdata_roaming / "Microsoft" / "Teams" / "Cache",
             self.appdata_roaming / "Microsoft" / "Teams" / "blob_storage",
             self.appdata_roaming / "Microsoft" / "Teams" / "databases",
@@ -621,6 +626,56 @@ class Cleaner:
         ]
 
         for path in steam_paths:
+            if path.exists():
+                target.paths.append(path)
+                size, count = get_folder_size(path)
+                target.size += size
+                target.file_count += count
+
+        return target
+
+    def _scan_slack(self) -> CleanTarget:
+        """Scan Slack cache."""
+        target = CleanTarget(
+            name="Slack Cache",
+            description="Slack cached images and data",
+            tooltip="Safe. Another Electron cache hog. Slack re-downloads what it needs as you use it."
+        )
+
+        slack_paths = [
+            self.appdata_roaming / "Slack" / "Cache",
+            self.appdata_roaming / "Slack" / "Code Cache",
+            self.appdata_roaming / "Slack" / "GPUCache",
+            self.appdata_roaming / "Slack" / "Service Worker" / "CacheStorage",
+        ]
+
+        for path in slack_paths:
+            if path.exists():
+                target.paths.append(path)
+                size, count = get_folder_size(path)
+                target.size += size
+                target.file_count += count
+
+        return target
+
+    def _scan_dev_caches(self) -> CleanTarget:
+        """Scan package manager download caches."""
+        target = CleanTarget(
+            name="Dev Package Caches",
+            description="npm, pip, yarn, NuGet download caches",
+            tooltip="Safe. Package managers re-download on demand. Your installed projects are untouched - only the next install of an uncached package is slower."
+        )
+
+        dev_paths = [
+            self.appdata_local / "npm-cache",
+            self.appdata_roaming / "npm-cache",
+            self.appdata_local / "pip" / "cache",
+            self.appdata_local / "Yarn" / "Cache",
+            self.appdata_local / "NuGet" / "v3-cache",
+            self.appdata_local / "NuGet" / "plugins-cache",
+        ]
+
+        for path in dev_paths:
             if path.exists():
                 target.paths.append(path)
                 size, count = get_folder_size(path)
@@ -685,14 +740,15 @@ class Cleaner:
         return target
 
     def clean(self, targets: List[CleanTarget],
-              progress_callback: Optional[Callable[[str, int, int], None]] = None) -> tuple[int, int, List[str]]:
+              progress_callback: Optional[Callable[[str, int, int], None]] = None) -> tuple[int, int, int, List[str]]:
         """
         Clean the specified targets.
-        Returns (bytes_cleaned, files_cleaned, errors).
+        Returns (bytes_cleaned, files_cleaned, files_skipped, errors).
         """
         self.cancelled = False
         total_cleaned = 0
         files_cleaned = 0
+        files_skipped = 0
         errors = []
 
         enabled_targets = [t for t in targets if t.enabled and (t.size > 0 or t.special_clean)]
@@ -725,9 +781,10 @@ class Cleaner:
                     break
 
                 try:
-                    cleaned, count = self._clean_path(path)
+                    cleaned, count, skipped = self._clean_path(path)
                     total_cleaned += cleaned
                     files_cleaned += count
+                    files_skipped += skipped
                 except Exception as e:
                     errors.append(f"{path}: {str(e)}")
 
@@ -738,23 +795,24 @@ class Cleaner:
             except:
                 pass
 
-        return total_cleaned, files_cleaned, errors
+        return total_cleaned, files_cleaned, files_skipped, errors
 
-    def _clean_path(self, path: Path) -> tuple[int, int]:
-        """Clean a single path, returning bytes and files cleaned."""
+    def _clean_path(self, path: Path) -> tuple[int, int, int]:
+        """Clean a single path, returning (bytes cleaned, files cleaned, files skipped)."""
         cleaned = 0
         count = 0
+        skipped = 0
 
         if not path.exists():
-            return 0, 0
+            return 0, 0, 0
 
         if path.is_file():
             try:
                 size = path.stat().st_size
                 path.unlink()
-                return size, 1
+                return size, 1, 0
             except (PermissionError, OSError):
-                return 0, 0
+                return 0, 0, 1
 
         # It's a directory - clean contents but keep the directory
         try:
@@ -768,20 +826,23 @@ class Cleaner:
                         cleaned += size
                         count += 1
                     elif entry.is_dir(follow_symlinks=False):
-                        sub_cleaned, sub_count = self._clean_directory(Path(entry.path))
+                        sub_cleaned, sub_count, sub_skipped = self._clean_directory(Path(entry.path))
                         cleaned += sub_cleaned
                         count += sub_count
+                        skipped += sub_skipped
                 except (PermissionError, OSError):
+                    skipped += 1
                     continue
         except (PermissionError, OSError):
             pass
 
-        return cleaned, count
+        return cleaned, count, skipped
 
-    def _clean_directory(self, path: Path) -> tuple[int, int]:
+    def _clean_directory(self, path: Path) -> tuple[int, int, int]:
         """Recursively clean and remove a directory."""
         cleaned = 0
         count = 0
+        skipped = 0
 
         try:
             for entry in os.scandir(path):
@@ -794,10 +855,12 @@ class Cleaner:
                         cleaned += size
                         count += 1
                     elif entry.is_dir(follow_symlinks=False):
-                        sub_cleaned, sub_count = self._clean_directory(Path(entry.path))
+                        sub_cleaned, sub_count, sub_skipped = self._clean_directory(Path(entry.path))
                         cleaned += sub_cleaned
                         count += sub_count
+                        skipped += sub_skipped
                 except (PermissionError, OSError):
+                    skipped += 1
                     continue
 
             # Try to remove the directory itself
@@ -809,7 +872,7 @@ class Cleaner:
         except (PermissionError, OSError):
             pass
 
-        return cleaned, count
+        return cleaned, count, skipped
 
     def _empty_recycle_bin(self) -> bool:
         """Empty the Recycle Bin."""

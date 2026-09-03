@@ -9,17 +9,20 @@ System cleaner without the nag. No subscriptions, no upsells, no bullshit.
 ## What It Cleans
 
 - **Temp files** - Windows temp, user temp
-- **Browser data** - Cache, cookies, history (Chrome, Firefox, Edge)
-- **Windows caches** - Prefetch, font cache, icon cache
-- **Logs** - Windows event logs, application logs
+- **Browser caches** - Chrome, Firefox, Edge, Brave (all profiles, not just Default)
+- **App caches** - Discord, Spotify, Teams (new and classic), Slack, Steam, VSCode
+- **Dev caches** - npm, pip, yarn, NuGet download caches
+- **Windows caches** - Prefetch, font cache, icon cache, GPU shader cache, delivery optimization
+- **Logs & dumps** - Windows logs, error reports, crash dumps
 - **Thumbnails** - Windows thumbnail cache
 - **Recycle bin** - Empty it properly
 
 ## Features
 
 - **Scan first** - See what will be deleted and how much space you'll recover
-- **Size display** - Shows exactly how many MB/GB each category holds
-- **Selective cleaning** - Uncheck anything you want to keep
+- **Size display** - Shows exactly how many MB/GB each category holds, biggest first
+- **Selective cleaning** - Uncheck anything you want to keep; your choices are remembered
+- **Honest reporting** - Tells you which apps are running and how many locked files got skipped
 - **Admin mode** - Auto-elevates for full system access
 - **No nags** - Does the job, that's it
 

@@ -14,16 +14,19 @@ def is_admin() -> bool:
 
 
 def run_as_admin():
-    """Relaunch the script with admin privileges."""
-    script = sys.argv[0]
-    params = ' '.join(sys.argv[1:])
+    """Relaunch with admin privileges."""
+    if getattr(sys, 'frozen', False):
+        # PyInstaller exe: sys.executable IS the app, don't pass the script path
+        params = ' '.join(sys.argv[1:])
+    else:
+        params = ' '.join([f'"{sys.argv[0]}"'] + sys.argv[1:])
 
     # Use ShellExecute with 'runas' to trigger UAC
     ctypes.windll.shell32.ShellExecuteW(
         None,           # hwnd
         "runas",        # operation - request elevation
         sys.executable, # executable
-        f'"{script}" {params}',  # parameters
+        params,         # parameters
         None,           # directory
         1               # show window
     )

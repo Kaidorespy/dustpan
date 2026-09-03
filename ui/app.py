@@ -2,20 +2,43 @@
 
 import customtkinter as ctk
 from tkinter import messagebox
-import tkinter as tk
 import threading
-from typing import Optional, List
+import json
+import os
+from pathlib import Path
+from typing import Callable, Optional, List
 
-from core.cleaner import Cleaner, CleanTarget, ScanResult, format_size, is_admin
+from core.cleaner import Cleaner, CleanTarget, ScanResult, format_size, get_running_apps
 from ui.tooltip import Tooltip
+
+SETTINGS_FILE = Path(os.environ.get('LOCALAPPDATA', Path.home())) / 'Dustpan' / 'settings.json'
+
+
+def load_disabled_categories() -> set:
+    """Load the set of category names the user unchecked last time."""
+    try:
+        return set(json.loads(SETTINGS_FILE.read_text())['disabled'])
+    except Exception:
+        return set()
+
+
+def save_disabled_categories(names: set):
+    """Persist unchecked category names."""
+    try:
+        SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+        SETTINGS_FILE.write_text(json.dumps({'disabled': sorted(names)}))
+    except OSError:
+        pass
 
 
 class TargetRow(ctk.CTkFrame):
     """A single row showing a cleanup target."""
 
-    def __init__(self, parent, target: CleanTarget, **kwargs):
+    def __init__(self, parent, target: CleanTarget,
+                 on_toggle: Optional[Callable[[CleanTarget], None]] = None, **kwargs):
         super().__init__(parent, **kwargs)
         self.target = target
+        self.on_toggle = on_toggle
 
         self.configure(fg_color="transparent")
 
@@ -100,6 +123,8 @@ class TargetRow(ctk.CTkFrame):
     def _on_toggle(self):
         """Handle checkbox toggle."""
         self.target.enabled = self.enabled_var.get()
+        if self.on_toggle:
+            self.on_toggle(self.target)
 
     def set_cleaned(self):
         """Mark this target as cleaned."""
@@ -126,6 +151,7 @@ class DustpanApp(ctk.CTk):
         self.scan_result: Optional[ScanResult] = None
         self.target_rows: List[TargetRow] = []
         self._thread: Optional[threading.Thread] = None
+        self.disabled_categories = load_disabled_categories()
 
         self._build_ui()
 
@@ -306,9 +332,12 @@ class DustpanApp(ctk.CTk):
         self.stats_label.configure(text=f"Found {result.total_files:,} files to clean")
         self.total_label.configure(text=format_size(result.total_size))
 
-        # Build target list
-        for target in result.targets:
-            row = TargetRow(self.list_frame, target)
+        # Build target list, biggest wins first
+        for target in sorted(result.targets, key=lambda t: t.size, reverse=True):
+            if target.name in self.disabled_categories:
+                target.enabled = False
+
+            row = TargetRow(self.list_frame, target, on_toggle=self._on_row_toggle)
             row.pack(fill='x', pady=2)
             self.target_rows.append(row)
 
@@ -320,18 +349,30 @@ class DustpanApp(ctk.CTk):
         if result.total_size > 0:
             self.clean_btn.configure(state='normal')
 
+    def _on_row_toggle(self, target: CleanTarget):
+        """Remember the user's choice for next run."""
+        if target.enabled:
+            self.disabled_categories.discard(target.name)
+        else:
+            self.disabled_categories.add(target.name)
+        save_disabled_categories(self.disabled_categories)
+
     def _select_all(self):
         """Select all available targets."""
         for row in self.target_rows:
             if row.target.size > 0:
                 row.enabled_var.set(True)
                 row.target.enabled = True
+                self.disabled_categories.discard(row.target.name)
+        save_disabled_categories(self.disabled_categories)
 
     def _select_none(self):
         """Deselect all targets."""
         for row in self.target_rows:
             row.enabled_var.set(False)
             row.target.enabled = False
+            self.disabled_categories.add(row.target.name)
+        save_disabled_categories(self.disabled_categories)
 
     def _start_clean(self):
         """Start cleaning selected targets."""
@@ -346,11 +387,18 @@ class DustpanApp(ctk.CTk):
 
         # Confirm
         total = sum(t.size for t in enabled)
+        running = get_running_apps()
+        if running:
+            hint = (f"⚠ Running right now: {', '.join(running)}.\n"
+                    f"Their caches are partially locked — close them first for a deeper clean.")
+        else:
+            hint = "No cache-holding apps detected running. Good time to clean."
+
         if not messagebox.askyesno(
             "Confirm Clean",
             f"Clean {len(enabled)} categories?\n\n"
             f"This will free approximately {format_size(total)}.\n\n"
-            f"Tip: Close browsers, Discord, Spotify, etc. for a deeper clean."
+            f"{hint}"
         ):
             return
 
@@ -376,15 +424,16 @@ class DustpanApp(ctk.CTk):
             pct = current / total if total > 0 else 0
             self.after(0, lambda: self._update_clean_progress(msg, pct))
 
-        cleaned_bytes, cleaned_files, errors = self.cleaner.clean(targets, progress_callback=progress)
-        self.after(0, lambda: self._clean_complete(cleaned_bytes, cleaned_files, errors, targets))
+        cleaned_bytes, cleaned_files, skipped_files, errors = self.cleaner.clean(targets, progress_callback=progress)
+        self.after(0, lambda: self._clean_complete(cleaned_bytes, cleaned_files, skipped_files, errors, targets))
 
     def _update_clean_progress(self, msg: str, pct: float):
         """Update clean progress display."""
         self.progress_label.configure(text=msg)
         self.progress_bar.set(pct)
 
-    def _clean_complete(self, cleaned_bytes: int, cleaned_files: int, errors: List[str], cleaned_targets: List[CleanTarget]):
+    def _clean_complete(self, cleaned_bytes: int, cleaned_files: int, skipped_files: int,
+                        errors: List[str], cleaned_targets: List[CleanTarget]):
         """Handle clean completion."""
         self.progress_frame.pack_forget()
         self.progress_bar.configure(mode='indeterminate')
@@ -396,11 +445,23 @@ class DustpanApp(ctk.CTk):
                 row.set_cleaned()
 
         # Update stats
-        self.stats_label.configure(text=f"Cleaned {cleaned_files:,} files")
+        stats = f"Cleaned {cleaned_files:,} files"
+        if skipped_files:
+            stats += f" ({skipped_files:,} in use, skipped)"
+        self.stats_label.configure(text=stats)
         self.total_label.configure(text=f"Freed {format_size(cleaned_bytes)}")
 
         # Show results
-        messagebox.showinfo("Complete!", f"Cleaned {format_size(cleaned_bytes)} successfully.")
+        msg = f"Cleaned {format_size(cleaned_bytes)} ({cleaned_files:,} files)."
+        if skipped_files:
+            msg += (f"\n\n{skipped_files:,} files were in use and skipped. "
+                    f"Close running apps and re-run for a deeper clean.")
+        if errors:
+            shown = "\n".join(errors[:5])
+            if len(errors) > 5:
+                shown += f"\n...and {len(errors) - 5} more"
+            msg += f"\n\nIssues:\n{shown}"
+        messagebox.showinfo("Complete", msg)
 
 
 def run():
